@@ -1,22 +1,22 @@
 <?php
-function getSwitches() {
+function getSwitches(): mixed {
     $file = 'switches.json';
-    if (file_exists($file)) {
-        $data = file_get_contents($file);
-        return json_decode($data, true);
+    if (file_exists(filename: $file)) {
+        $data = file_get_contents(filename: $file);
+        return json_decode(json: $data, associative: true);
     }
     return ['switch1' => false, 'switch2' => false, 'switch3' => false];
 }
 
 function saveSwitches($switches) {
     $file = 'switches.json';
-    file_put_contents($file, json_encode($switches, JSON_PRETTY_PRINT));
+    file_put_contents(filename: $file, data: json_encode(value: $switches, flags: JSON_PRETTY_PRINT));
 }
 
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method === 'POST') {
-    $input = json_decode(file_get_contents('php://input'), true);
+    $input = json_decode(json: file_get_contents(filename: 'php://input'), associative: true);
     if (isset($input['switch']) && isset($input['state'])) {
         $switches = getSwitches();
         $switches[$input['switch']] = $input['state'];
@@ -34,6 +34,33 @@ if ($method === 'POST') {
 if ($method === 'GET' && isset($_GET['api'])) {
     header('Content-Type: application/json');
     echo json_encode(getSwitches());
+    exit;
+}
+
+if ($method === 'GET' && isset($_GET['stream'])) {
+    header(header: 'Content-Type: text/event-stream');
+    header(header: 'Cache-Control: no-cache');
+    header(header: 'Connection: keep-alive');
+    
+    $lastModified = filemtime(filename: 'switches.json');
+    $lastHash = md5_file(filename: 'switches.json');
+    
+    while (true) {
+        clearstatcache();
+        $currentModified = filemtime(filename: 'switches.json');
+        $currentHash = md5_file(filename: 'switches.json');
+        
+        if ($currentHash !== $lastHash) {
+            $switches = getSwitches();
+            echo "data: " . json_encode(value: $switches) . "\n\n";
+            $lastHash = $currentHash;
+        }
+        
+        echo "heartbeat: ping\n\n";
+        ob_flush();
+        flush();
+        sleep(seconds: 0.4);
+    }
     exit;
 }
 
@@ -81,6 +108,47 @@ $switches = getSwitches();
     </div>
 
     <script>
+        let eventSource;
+        
+        function connectEventSource() {
+            eventSource = new EventSource('./index.php?stream=1');
+            
+            eventSource.onmessage = function(event) {
+                const data = JSON.parse(event.data);
+                updateSwitches(data);
+                updateStatus(data);
+            };
+            
+            eventSource.addEventListener('heartbeat', function() {
+                console.log('Connection alive');
+            });
+            
+            eventSource.onerror = function() {
+                console.log('EventSource connection lost, reconnecting...');
+                setTimeout(connectEventSource, 1000);
+            };
+        }
+        
+        function updateSwitches(switches) {
+            Object.keys(switches).forEach(switchName => {
+                const toggle = document.querySelector(`[data-switch="${switchName}"]`);
+                if (toggle) {
+                    if (switches[switchName]) {
+                        toggle.classList.add('on');
+                    } else {
+                        toggle.classList.remove('on');
+                    }
+                }
+            });
+        }
+        
+        function updateStatus(switches) {
+            const status = Object.entries(switches)
+                .map(([key, value]) => `${key}: ${value ? 'ON' : 'OFF'}`)
+                .join(' | ');
+            document.getElementById('status').textContent = status;
+        }
+        
         document.querySelectorAll('.toggle').forEach(toggle => {
             toggle.addEventListener('click', function() {
                 const switchName = this.dataset.switch;
@@ -99,10 +167,7 @@ $switches = getSwitches();
                 })
                 .then(response => response.json())
                 .then(data => {
-                    if (data.success) {
-                        this.classList.toggle('on');
-                        updateStatus();
-                    } else {
+                    if (!data.success) {
                         document.getElementById('status').textContent = 'Error updating switch';
                     }
                 })
@@ -112,27 +177,7 @@ $switches = getSwitches();
             });
         });
         
-        function updateStatus() {
-            fetch('./index.php?api=1')
-                .then(response => response.json())
-                .then(data => {
-                    const status = Object.entries(data)
-                        .map(([key, value]) => `${key}: ${value ? 'ON' : 'OFF'}`)
-                        .join(' | ');
-                    document.getElementById('status').textContent = status;
-                })
-                .catch(error => {
-                    document.getElementById('status').textContent = 'Network error';
-                });
-        }
-        
-        updateStatus();
-        setInterval(updateStatus, 500);
-        
-
-        setInterval(() => {
-            window.location.reload();
-        }, 1500);
+        connectEventSource();
     </script>
 </body>
 </html>
